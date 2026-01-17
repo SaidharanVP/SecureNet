@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import PropTypes from 'prop-types';
 import { X, Globe, Clock, Shield, Plus, Trash2, AlertTriangle } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { fetchClientRules, addClientRule, deleteClientRule, isolateClient, approveClient } from '../services/api';
+import { fetchClientRules, addClientRule, deleteClientRule, isolateClient, approveClient, disapproveClient } from '../services/api';
 
 // ... (code omitted for brevity) ...
 
@@ -161,68 +161,86 @@ const ClientDetails = ({ client, onClose, historyData, onClientUpdate }) => {
                     </div>
                 </div>
 
-                import {fetchClientRules, addClientRule, deleteClientRule, isolateClient, approveClient} from '../services/api';
 
                 // ... (existing code)
 
                 <div>
                     <h4 style={{ marginBottom: '1rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>ACTIONS</h4>
 
-                    {client.is_approved === 0 && (
-                        <button
-                            onClick={async () => {
-                                try {
-                                    await approveClient(client.ip);
-                                    if (onClientUpdate) onClientUpdate();
-                                    onClose();
-                                } catch (error) {
-                                    alert("Failed to approve client.");
-                                }
-                            }}
-                            className="btn btn-primary"
-                            style={{ width: '100%', marginBottom: '1rem' }}
-                        >
-                            Approve Device
-                        </button>
-                    )}
+                    {client.is_approved === 0 ? (
+                        <div style={{ display: 'flex', gap: '1rem', marginBottom: '1rem' }}>
+                            <button
+                                onClick={async () => {
+                                    try {
+                                        console.log("Approving:", client.ip);
+                                        await approveClient(client.ip);
+                                        if (onClientUpdate) onClientUpdate();
+                                        onClose();
+                                    } catch (error) {
+                                        console.error("Approve Error:", error);
+                                        alert("Failed to approve client. Check console for details.");
+                                    }
+                                }}
+                                className="btn"
+                                style={{ flex: 1, backgroundColor: 'var(--success-color, #22c55e)', color: 'white', border: 'none', padding: '0.75rem', borderRadius: '0.5rem', cursor: 'pointer', fontWeight: 'bold' }}
+                            >
+                                ✅ Approve
+                            </button>
+                            <button
+                                onClick={async () => {
+                                    try {
+                                        console.log("Blocking (Disapproving):", client.ip);
+                                        await disapproveClient(client.ip);
+                                        if (onClientUpdate) onClientUpdate();
+                                        onClose();
+                                    } catch (error) {
+                                        console.error("Block Error:", error);
+                                        alert("Failed to block client.");
+                                    }
+                                }}
+                                className="btn"
+                                style={{ flex: 1, backgroundColor: 'var(--danger-color, #ef4444)', color: 'white', border: 'none', padding: '0.75rem', borderRadius: '0.5rem', cursor: 'pointer', fontWeight: 'bold' }}
+                            >
+                                🚫 Block
+                            </button>
+                        </div>
+                    ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', marginBottom: '1rem' }}>
+                            <button
+                                onClick={async () => {
+                                    if (!window.confirm(`Are you sure you want to ISOLATE ${client.name}? They will be removed and can reconnect.`)) return;
+                                    try {
+                                        await isolateClient(client.ip);
+                                        if (onClientUpdate) onClientUpdate();
+                                        onClose();
+                                    } catch (error) {
+                                        alert("Failed to isolate client.");
+                                    }
+                                }}
+                                className="btn"
+                                style={{ width: '100%', backgroundColor: 'var(--accent-orange, #f59e0b)', color: 'white', border: 'none', padding: '0.75rem', borderRadius: '0.5rem', cursor: 'pointer', fontWeight: 'bold' }}
+                            >
+                                ⚠️ Isolate (Remove & Allow Retry)
+                            </button>
 
-                    {client.is_approved === 0 && (
-                        <button
-                            onClick={async () => {
-                                try {
-                                    await approveClient(client.ip);
-                                    if (onClientUpdate) onClientUpdate();
-                                    onClose();
-                                } catch (error) {
-                                    alert("Failed to approve client.");
-                                }
-                            }}
-                            className="btn btn-primary"
-                            style={{ width: '100%', marginBottom: '1rem' }}
-                        >
-                            Approve Device
-                        </button>
+                            <button
+                                onClick={async () => {
+                                    if (!window.confirm(`Are you sure you want to BLOCK ${client.name}? They will be banned from connecting.`)) return;
+                                    try {
+                                        await disapproveClient(client.ip);
+                                        if (onClientUpdate) onClientUpdate();
+                                        onClose();
+                                    } catch (error) {
+                                        alert("Failed to block client.");
+                                    }
+                                }}
+                                className="btn"
+                                style={{ width: '100%', backgroundColor: 'var(--danger-color, #ef4444)', color: 'white', border: 'none', padding: '0.75rem', borderRadius: '0.5rem', cursor: 'pointer', fontWeight: 'bold' }}
+                            >
+                                🚫 Block (Ban Device)
+                            </button>
+                        </div>
                     )}
-
-                    <button
-                        onClick={async () => {
-                            if (!window.confirm(`Are you sure you want to isolate/remove ${client.name}?`)) return;
-                            try {
-                                console.log(`Attempting to isolate ${client.ip}...`);
-                                await isolateClient(client.ip);
-                                console.log("Isolation successful");
-                                if (onClientUpdate) onClientUpdate();
-                                onClose();
-                            } catch (error) {
-                                console.error("Failed to isolate client", error);
-                                alert(`Failed to isolate client: ${error.message}`);
-                            }
-                        }}
-                        className="btn btn-danger"
-                        style={{ width: '100%' }}
-                    >
-                        Isolate Endpoint
-                    </button>
                 </div>
             </div>
         </div>

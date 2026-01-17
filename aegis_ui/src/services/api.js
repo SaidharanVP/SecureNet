@@ -16,6 +16,7 @@ export const addClientRule = (ip, rule) => api.post(`/clients/${ip}/rules`, rule
 export const deleteClientRule = (ip, ruleId) => api.delete(`/clients/${ip}/rules/${ruleId}`);
 export const isolateClient = (ip) => api.post(`/clients/${ip}/isolate`);
 export const approveClient = (ip) => api.post(`/clients/${ip}/approve`);
+export const disapproveClient = (ip) => api.post(`/clients/${ip}/disapprove`);
 
 // Policy Engine (Global)
 export const fetchPolicies = () => api.get('/policies');

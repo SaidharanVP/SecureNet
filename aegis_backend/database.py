@@ -8,12 +8,14 @@ def init_db():
     with sqlite3.connect(DB_PATH) as conn:
         c = conn.cursor()
         
-        # 1. Clients Table
+        # 1. Clients Table (Updated Schema)
         c.execute("""CREATE TABLE IF NOT EXISTS clients 
                      (id INTEGER PRIMARY KEY AUTOINCREMENT, 
                       ip TEXT UNIQUE, name TEXT, status TEXT, 
                       type TEXT, os TEXT, last_seen TEXT,
-                      is_approved INTEGER DEFAULT 0)""")
+                      is_approved INTEGER DEFAULT 0,
+                      is_blocked INTEGER DEFAULT 0,
+                      access_token TEXT)""")
 
         # 2. Rules Table (Supports GLOBAL or Client IP scope)
         c.execute("""CREATE TABLE IF NOT EXISTS rules 
@@ -31,16 +33,23 @@ def init_db():
         conn.commit()
 
 # --- CLIENTS ---
-def upsert_client(ip, name, status, device_type="server", os_info="Linux"):
+def upsert_client(ip, name, status, device_type="server", os_info="Linux", token=None):
     """ Updates client status or adds new client """
     date = time.strftime("%Y-%m-%d %H:%M:%S")
     with sqlite3.connect(DB_PATH) as conn:
-        # Check if exists to preserve approval status if already set
+        # Check if exists
         cur = conn.cursor()
-        exists = cur.execute("SELECT is_approved FROM clients WHERE ip=?", (ip,)).fetchone()
+        row = cur.execute("SELECT is_approved, is_blocked, access_token FROM clients WHERE ip=?", (ip,)).fetchone()
         
-        if exists:
-            # Update only regular fields, preserve approval
+        if row:
+            is_approved, is_blocked, current_token = row
+            
+            # If Blocked, do NOT update status or token (reject logic handled in app, but here we just ensure we don't overwrite blocked state)
+            # Actually app.py handles rejection. Here we just update metadata if they manage to talk.
+            
+            # If token provided? Usually client doesn't send token on 'register' unless we implemented that.
+            # Assuming 'register' sends token.
+            
             cur.execute("""
                 UPDATE clients SET status=?, last_seen=?, name=?, type=?, os=? 
                 WHERE ip=?
@@ -48,11 +57,16 @@ def upsert_client(ip, name, status, device_type="server", os_info="Linux"):
         else:
             # Insert new (Not Approved by default)
             cur.execute("""
-                INSERT INTO clients (ip, name, status, type, os, last_seen, is_approved) 
-                VALUES (?, ?, ?, ?, ?, ?, 0)
-            """, (ip, name, status, device_type, os_info, date))
+                INSERT INTO clients (ip, name, status, type, os, last_seen, is_approved, is_blocked, access_token) 
+                VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
+            """, (ip, name, status, device_type, os_info, date, token))
         
         conn.commit()
+
+def get_client(ip):
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.cursor().execute("SELECT * FROM clients WHERE ip=?", (ip,)).fetchone()
 
 def get_all_clients():
     with sqlite3.connect(DB_PATH) as conn:
@@ -60,8 +74,17 @@ def get_all_clients():
         rows = conn.cursor().execute("SELECT * FROM clients").fetchall()
         return [dict(row) for row in rows]
 
+def approve_client(ip, token):
     with sqlite3.connect(DB_PATH) as conn:
-        conn.cursor().execute("UPDATE clients SET is_approved=1 WHERE ip=?", (ip,))
+        # Set Approved, Clear Blocked, Set Token
+        conn.cursor().execute("UPDATE clients SET is_approved=1, is_blocked=0, access_token=? WHERE ip=?", (token, ip))
+        conn.commit()
+    return True
+
+def disapprove_client(ip):
+    with sqlite3.connect(DB_PATH) as conn:
+        # Set Blocked, Revoke Approval, Revoke Token (NULL)
+        conn.cursor().execute("UPDATE clients SET is_approved=0, is_blocked=1, access_token=NULL WHERE ip=?", (ip,))
         conn.commit()
     return True
 

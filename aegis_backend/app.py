@@ -50,22 +50,52 @@ def isolate_client(ip):
     socketio.emit('client_identity', {'id': ip, 'action': 'deleted'})
     return jsonify({"msg": f"Client {ip} Removed"}), 200
 
+import uuid # Add at top
+
+# ...
+
 @app.route('/api/clients/<path:ip>/approve', methods=['POST'])
 def approve_client_endpoint(ip):
     """ Approve a waiting client. """
-    database.approve_client(ip)
-    
-    # 1. Notify Frontend to update UI (remove 'Pending' badge)
-    socketio.emit('client_identity', {'id': ip, 'action': 'approved'})
-    
-    # 2. Push Global Policies to this Client
-    global_rules = database.get_rules(scope="GLOBAL")
-    # Emit to specific client room (using IP as room name if we joined them, 
-    # but for now we broadcast with target_ip in payload or just trusting the client logic)
-    # Better: emit 'policy_sync' to everyone, clients check if it's for them or global
-    socketio.emit('policy_sync', {'target': 'GLOBAL', 'rules': global_rules})
-    
-    return jsonify({"msg": f"Client {ip} Approved"}), 200
+    print(f"[API] Request to APPROVE: {ip}")
+    try:
+        # Generate Access Token
+        access_token = uuid.uuid4().hex
+        
+        database.approve_client(ip, access_token)
+        
+        # 1. Notify Frontend to update UI (remove 'Pending' badge)
+        socketio.emit('client_identity', {'id': ip, 'action': 'approved'})
+        
+        # 2. Push Global Policies to this Client
+        global_rules = database.get_rules(scope="GLOBAL")
+        socketio.emit('policy_sync', {'target': 'GLOBAL', 'rules': global_rules})
+        
+        # 3. Notify Client directly logic -> SEND TOKEN
+        socketio.emit('client_status_change', {'target': ip, 'status': 'approved', 'token': access_token})
+        
+        return jsonify({"msg": f"Client {ip} Approved", "token": access_token}), 200
+    except Exception as e:
+        print(f"[API] Approve Failed: {e}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/clients/<path:ip>/disapprove', methods=['POST'])
+def disapprove_client_endpoint(ip):
+    """ Disapprove/Block a client. """
+    print(f"[API] Request to DISAPPROVE: {ip}")
+    try:
+        database.disapprove_client(ip)
+        
+        # 1. Notify Frontend
+        socketio.emit('client_identity', {'id': ip, 'action': 'disapproved'})
+        
+        # 2. Notify Client
+        socketio.emit('client_status_change', {'target': ip, 'status': 'disapproved'})
+        
+        return jsonify({"msg": f"Client {ip} Disapproved"}), 200
+    except Exception as e:
+        print(f"[API] Disapprove Failed: {e}")
+        return jsonify({"error": str(e)}), 500
 
 @app.route('/api/clients/<path:ip>/rules', methods=['POST'])
 def add_client_rule(ip):
@@ -120,18 +150,39 @@ def handle_connect():
 def handle_register(data):
     """
     Called by agsClient to register itself.
-    Expected data: {'ip': '...', 'name': '...', 'status': 'online', 'type': 'laptop', 'os': 'Windows'}
+    Expected data: {'ip': '...', 'name': '...', 'token': '...'}
     """
     print(f"[REGISTER] Device: {data}")
+    ip = data.get('ip')
+    token = data.get('token')
+    
+    # Check if blocked BEFORE upserting
+    existing = database.get_client(ip)
+    if existing and existing['is_blocked']:
+        print(f"[REGISTER] BLOCKED client attempted connection: {ip}")
+        emit('client_status_change', {'target': ip, 'status': 'disapproved'}) # Reject immediately
+        return
+
+    # Upsert with Token (if valid provided or just updating metadata)
     database.upsert_client(
-        data.get('ip'), 
+        ip, 
         data.get('name', 'Unknown Device'), 
         data.get('status', 'online'),
         data.get('type', 'laptop'),
-        data.get('os', 'Unknown OS')
+        data.get('os', 'Unknown OS'),
+        token=token
     )
-    # Notify Frontend that a new device is here
-    emit('client_identity', {'id': data.get('ip'), 'action': 'registered'}, broadcast=True)
+    
+    # Check if Approved matches Token?
+    # Simple validation: If Approved, client should have token.
+    # For now, we trust the connection flow. 
+    # If client connects and is approved, we send "Approved" status back just in case they missed it.
+    if existing and existing['is_approved']:
+        # verify token matches if we want strict security, but for now just restore session
+        emit('client_status_change', {'target': ip, 'status': 'approved'})
+
+    # Notify Frontend that a new/existing device is here
+    socketio.emit('client_identity', {'id': ip, 'action': 'registered'})
 
 @socketio.on('report_traffic')
 def handle_traffic(data):

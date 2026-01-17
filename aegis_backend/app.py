@@ -1,0 +1,191 @@
+from flask import Flask, jsonify, request
+from flask_socketio import SocketIO, emit
+from flask_cors import CORS
+import database
+import threading
+import time
+import random
+
+app = Flask(__name__)
+app.config['SECRET_KEY'] = 'aegis_secret_key'
+CORS(app)
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode='eventlet')
+
+# Initialize and Seed Database (Remove seed_data() in production)
+database.init_db()
+# database.seed_data()  <-- Disabled to prevent auto-resetting/adding data
+
+# --- 1. DASHBOARD & ANALYTICS ---
+@app.route('/api/stats', methods=['GET'])
+def get_stats():
+    """ Returns aggregate system statistics and historical data. """
+    data = database.get_global_stats()
+    return jsonify(data)
+
+# --- 2. CLIENT MANAGEMENT ---
+@app.route('/api/clients', methods=['GET'])
+def get_clients():
+    """ Returns list of all connected devices. """
+    return jsonify(database.get_all_clients())
+
+@app.route('/api/client_history/<path:ip>', methods=['GET'])
+def get_client_history(ip):
+    """ Returns detailed traffic history for a specific client. """
+    return jsonify(database.get_client_history(ip))
+
+@app.route('/api/clients/<path:ip>/rules', methods=['GET'])
+def get_client_rules(ip):
+    """ Returns active blocking rules for a specific client. """
+    # Filter rules where scope is this IP
+    all_rules = database.get_rules(scope=ip)
+    # We only want Client specific ones for this endpoint, or both?
+    # Spec says "active blocking rules", usually implies inherited global + specific.
+    # Logic in DB returns both.
+    return jsonify(all_rules)
+
+@app.route('/api/clients/<path:ip>/isolate', methods=['POST'])
+def isolate_client(ip):
+    """ Isolate a specific client (REMOVE from network as per user request). """
+    database.delete_client(ip)
+    socketio.emit('client_identity', {'id': ip, 'action': 'deleted'})
+    return jsonify({"msg": f"Client {ip} Removed"}), 200
+
+@app.route('/api/clients/<path:ip>/approve', methods=['POST'])
+def approve_client_endpoint(ip):
+    """ Approve a waiting client. """
+    database.approve_client(ip)
+    
+    # 1. Notify Frontend to update UI (remove 'Pending' badge)
+    socketio.emit('client_identity', {'id': ip, 'action': 'approved'})
+    
+    # 2. Push Global Policies to this Client
+    global_rules = database.get_rules(scope="GLOBAL")
+    # Emit to specific client room (using IP as room name if we joined them, 
+    # but for now we broadcast with target_ip in payload or just trusting the client logic)
+    # Better: emit 'policy_sync' to everyone, clients check if it's for them or global
+    socketio.emit('policy_sync', {'target': 'GLOBAL', 'rules': global_rules})
+    
+    return jsonify({"msg": f"Client {ip} Approved"}), 200
+
+@app.route('/api/clients/<path:ip>/rules', methods=['POST'])
+def add_client_rule(ip):
+    """ Add a new blocking rule for a specific client. """
+    data = request.json
+    database.add_rule(data['target'], data['type'], scope=ip)
+    # Notify that a client's specific rule config changed. 
+    # Frontend listens to 'client_identity' to reload client list/details might be enough? 
+    # Or 'client_stats_update' to force refresh. Let's use 'client_identity' for structural changes.
+    socketio.emit('client_identity', {'id': ip, 'action': 'rule_added'})
+    return jsonify({"msg": "Rule Created"}), 201
+
+@app.route('/api/clients/<path:ip>/rules/<int:ruleId>', methods=['DELETE'])
+def delete_client_rule(ip, ruleId):
+    """ Remove a client-specific rule. """
+    database.delete_rule(ruleId)
+    socketio.emit('client_identity', {'id': ip, 'action': 'rule_deleted'})
+    return jsonify({"msg": "Rule Deleted"}), 200
+
+# --- 3. GLOBAL POLICY ENGINE ---
+@app.route('/api/policies', methods=['GET'])
+def get_policies():
+    """ Returns all blocking rules. """
+    return jsonify(database.get_rules())
+
+@app.route('/api/policies', methods=['POST'])
+def add_policy():
+    """ Add a new blocking rule (Global or Client-scoped). """
+    data = request.json
+    scope = data.get('scope', 'GLOBAL')
+    database.add_rule(data['target'], data['type'], scope)
+    # Global policy change affects everyone, maybe treated as identity change or stats?
+    # Let's emit 'client_identity' to ensure lists are refreshed if they show policies.
+    socketio.emit('client_identity', {'id': 'global', 'action': 'policy_added'})
+    return jsonify({"msg": "Policy Created"}), 200
+
+@app.route('/api/policies/<int:id>', methods=['DELETE'])
+def delete_policy(id):
+    """ Remove a rule. """
+    database.delete_rule(id)
+    socketio.emit('client_identity', {'id': 'global', 'action': 'policy_deleted'})
+    return jsonify({"msg": "Policy Deleted"}), 200
+
+# --- SOCKET EVENTS ---
+@socketio.on('connect')
+def handle_connect():
+    print(f"Client/Frontend connected: {request.sid}")
+    # Optionally send initial state
+    emit('client_identity', {'msg': 'Connected'})
+
+@socketio.on('register_client')
+def handle_register(data):
+    """
+    Called by agsClient to register itself.
+    Expected data: {'ip': '...', 'name': '...', 'status': 'online', 'type': 'laptop', 'os': 'Windows'}
+    """
+    print(f"[REGISTER] Device: {data}")
+    database.upsert_client(
+        data.get('ip'), 
+        data.get('name', 'Unknown Device'), 
+        data.get('status', 'online'),
+        data.get('type', 'laptop'),
+        data.get('os', 'Unknown OS')
+    )
+    # Notify Frontend that a new device is here
+    emit('client_identity', {'id': data.get('ip'), 'action': 'registered'}, broadcast=True)
+
+@socketio.on('report_traffic')
+def handle_traffic(data):
+    """
+    Called by agsClient to report traffic stats.
+    Expected data: {'ip': '...', 'packets': 100, 'threats': 0}
+    """
+    # print(f"[TRAFFIC] {data}") # Verbose
+    database.log_traffic(data.get('ip'), data.get('packets', 0), data.get('threats', 0))
+    # Notify Frontend to update charts
+    emit('client_stats_update', {'id': data.get('ip')}, broadcast=True)
+
+@socketio.on('client_threat_alert')
+def handle_threat_alert(data):
+    """
+    SWARM IMMUNITY: Called when a client detects a high-severity threat.
+    Propagates this block to ALL other clients effectively immediately.
+    Expected data: {'source_ip': '...', 'target_ip': '...', 'score': 95}
+    """
+    print(f"[SWARM] threat detected by {data.get('source_ip')}: {data.get('target_ip')}")
+    
+    # 1. Create GLOBAL Rule
+    target = data.get('target_ip')
+    # Prevent duplicate rules if possible (database.add_rule implementation is simple insert, might need check, but it's fine for now)
+    database.add_rule(target, "IP", "GLOBAL")
+    
+    # 2. Push Update to ALL Clients (Swarm Defense)
+    global_rules = database.get_rules(scope="GLOBAL")
+    emit('policy_sync', {'target': 'GLOBAL', 'rules': global_rules}, broadcast=True)
+    
+    # 3. Notify Dashboard (Optional, maybe via client_stats_update or special alert)
+    emit('client_identity', {'id': 'global', 'action': 'swarm_activated', 'details': f"Blocked {target}"}, broadcast=True)
+
+# --- BACKGROUND SIMULATOR (Optional: Keeps graphs moving for demo) ---
+def background_traffic_generator():
+    """ Simulates traffic so your UI isn't empty during testing """
+    while True:
+        # Update random client stats
+        clients = database.get_all_clients()
+        for c in clients:
+            if c['status'] == 'online':
+                pkts = random.randint(10, 200)
+                threats = 1 if random.random() > 0.9 else 0
+                database.log_traffic(c['ip'], pkts, threats)
+        
+        # Notify frontend to refresh stats
+        socketio.emit('client_stats_update', {'id': 'system', 'status': 'tick'})
+        time.sleep(10) # Run every 10 seconds
+
+if __name__ == '__main__':
+    # Start background simulator
+    t = threading.Thread(target=background_traffic_generator, daemon=True)
+    t.start()
+    
+    # CHANGED PORT FROM 5001 TO 3000
+    print("🚀 Aegis Backend running on http://localhost:3000")
+    socketio.run(app, host='0.0.0.0', port=3000)

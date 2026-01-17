@@ -184,3 +184,11 @@ class KernelHook(QThread):
 
         except Exception as e:
             print(f"[CRITICAL] Driver Error: {e}")
+
+    def update_global_policies(self, rules):
+        """
+        Called when Admin Server sends new global rules.
+        Merges them into the local Policy Engine.
+        """
+        print(f"[KERNEL] Merging {len(rules)} Global Rules...")
+        self.policy.merge_global_rules(rules)

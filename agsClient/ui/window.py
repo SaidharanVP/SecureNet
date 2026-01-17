@@ -7,9 +7,8 @@ from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                              QPushButton, QStackedWidget, QLabel, QTableWidget, 
                              QHeaderView, QFrame, QTableWidgetItem, QLineEdit, 
                              QGridLayout, QMessageBox, QAbstractItemView, QComboBox, QDialog)
-from PyQt6.QtCore import Qt, pyqtSlot, QPropertyAnimation, pyqtProperty, QEasingCurve, QRectF
+from PyQt6.QtCore import Qt, pyqtSlot, QPropertyAnimation, pyqtProperty, QEasingCurve, QRectF, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QBrush
-
 from ui.styles import THEME, STYLESHEET
 from core.utils import get_port_from_name
 from core.admin_client import AdminClient  # NEW IMPORT
@@ -85,6 +84,8 @@ class ThreatPieChart(FigureCanvas):
 
 # --- 3. MAIN WINDOW ---
 class MainWindow(QMainWindow):
+    status_signal = pyqtSignal(str) # Signal for thread-safe UI updates
+
     def __init__(self, engine):
         super().__init__()
         self.engine = engine
@@ -92,6 +93,9 @@ class MainWindow(QMainWindow):
         
         # --- NEW: Init Network Client ---
         self.admin_client = AdminClient()
+        # Bridge the callback to the Qt Signal
+        self.admin_client.on_status_change = self._handle_status_change
+        self.status_signal.connect(self.update_connection_status)
 
         self.setWindowTitle("AEGIS CORE - Command Center"); self.resize(1400, 850)
         self.setStyleSheet(STYLESHEET)
@@ -377,9 +381,9 @@ class MainWindow(QMainWindow):
             self.inp_client_name.setText(cfg.get('client_name', socket.gethostname()))
             
             # 2. NEW: Auto-Connect if an IP was saved
-            if saved_ip:
-                print(f"[SYSTEM] Auto-connecting to {saved_ip}...")
-                self.connect_to_admin()
+            # if saved_ip:
+            #     print(f"[SYSTEM] Auto-connecting to {saved_ip}...")
+            #     self.connect_to_admin()
 
     def connect_to_admin(self):
         ip = self.inp_server_ip.text().strip()
@@ -405,8 +409,10 @@ class MainWindow(QMainWindow):
         success, msg = self.admin_client.test_connection()
         
         if success:
-            self.lbl_status.setText(f"STATUS: CONNECTED ({msg})")
-            self.lbl_status.setStyleSheet(f"color: {THEME['success']}; font-weight: bold; font-size: 14px;")
+            self.lbl_status.setText(f"STATUS: WAITING FOR APPROVAL...")
+            self.lbl_status.setStyleSheet(f"color: #facc15; font-weight: bold; font-size: 14px;") # Yellow
+            # Start the persistent background connection loop (to listen for approval)
+            self.admin_client.start()
         else:
             self.lbl_status.setText(f"STATUS: FAILED ({msg})")
             self.lbl_status.setStyleSheet(f"color: {THEME['danger']}; font-weight: bold; font-size: 14px;")
@@ -557,6 +563,25 @@ class MainWindow(QMainWindow):
     def update_live_stats(self, s, b):
         self.lbl_scan.setText(str(self.scan_offset + s))
         self.lbl_blk.setText(str(self.block_offset + b))
+
+    @pyqtSlot(str)
+    def update_connection_status(self, status_msg):
+        self.lbl_status.setText(f"STATUS: {status_msg}")
+        if "Blocked" in status_msg or "Failed" in status_msg:
+            self.lbl_status.setStyleSheet(f"color: {THEME['danger']}; font-weight: bold; font-size: 14px;")
+        elif "Connected" in status_msg:
+             self.lbl_status.setStyleSheet(f"color: {THEME['success']}; font-weight: bold; font-size: 14px;")
+             self.btn_connect.setEnabled(False) # Ensure disabled while connected
+        elif "Pending" in status_msg:
+             self.lbl_status.setStyleSheet(f"color: #facc15; font-weight: bold; font-size: 14px;")
+        
+        if "Blocked" in status_msg or "Failed" in status_msg or "Disconnected" in status_msg:
+             self.btn_connect.setEnabled(True)
+             self.btn_connect.setText("CONNECT TO ADMIN")
+
+    def _handle_status_change(self, msg):
+        """ Runs in background thread, emits info to main thread """
+        self.status_signal.emit(msg)
 
     def closeEvent(self, event):
         try: self.engine.policy.store.update_stats(self.live_scan, self.live_block)

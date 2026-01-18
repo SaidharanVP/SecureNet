@@ -23,8 +23,9 @@ def init_db():
                       target TEXT, rule_type TEXT, scope TEXT, date_added TEXT)""")
 
         # 3. Client Traffic History (For detailed graphs)
+        c.execute("DROP TABLE IF EXISTS client_traffic") # Reset for schema change
         c.execute("""CREATE TABLE IF NOT EXISTS client_traffic 
-                     (timestamp REAL, client_ip TEXT, packets INTEGER, threats INTEGER)""")
+                     (timestamp REAL, client_ip TEXT, upload INTEGER, download INTEGER, threats INTEGER)""")
         
         # 4. Global Stats History (For main area chart)
         c.execute("""CREATE TABLE IF NOT EXISTS global_stats 
@@ -61,6 +62,13 @@ def upsert_client(ip, name, status, device_type="server", os_info="Linux", token
                 VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
             """, (ip, name, status, device_type, os_info, date, token))
         
+        conn.commit()
+
+def update_client_status(ip, status):
+    """ Quick status update (e.g., for disconnects) """
+    date = time.strftime("%Y-%m-%d %H:%M:%S")
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.cursor().execute("UPDATE clients SET status=?, last_seen=? WHERE ip=?", (status, date, ip))
         conn.commit()
 
 def get_client(ip):
@@ -127,17 +135,17 @@ def delete_rule(rule_id):
         conn.commit()
 
 # --- STATS & HISTORY ---
-def log_traffic(ip, packets, threats):
+def log_traffic(ip, upload, download, threats):
     ts = time.time()
     with sqlite3.connect(DB_PATH) as conn:
-        conn.cursor().execute("INSERT INTO client_traffic VALUES (?, ?, ?, ?)", (ts, ip, packets, threats))
+        conn.cursor().execute("INSERT INTO client_traffic VALUES (?, ?, ?, ?, ?)", (ts, ip, upload, download, threats))
         conn.commit()
 
 def get_client_history(ip):
     with sqlite3.connect(DB_PATH) as conn:
         # Fetch last 20 points
         rows = conn.cursor().execute("""
-            SELECT timestamp, packets, threats FROM client_traffic 
+            SELECT timestamp, upload, download, threats FROM client_traffic 
             WHERE client_ip=? ORDER BY timestamp DESC LIMIT 20
         """, (ip,)).fetchall()
         
@@ -145,7 +153,9 @@ def get_client_history(ip):
         data = []
         for r in reversed(rows):
             t_str = time.strftime("%H:%M", time.localtime(r[0]))
-            data.append({"time": t_str, "packets": r[1], "threats": r[2]})
+            # Maintain 'packets' for legacy frontend compatibility (Sum)
+            total_pkts = r[1] + r[2]
+            data.append({"time": t_str, "packets": total_pkts, "threats": r[3], "upload": r[1], "download": r[2]})
         return data
 
 def get_global_stats():
@@ -158,10 +168,8 @@ def get_global_stats():
         threats = conn.cursor().execute("SELECT sum(threats) FROM client_traffic").fetchone()[0] or 0
         
         # 3. History (Mocking aggregate data from recent traffic)
-        # In production, you would query 'global_stats' table. 
-        # For now, we generate graph data from client traffic.
         rows = conn.cursor().execute("""
-            SELECT timestamp, sum(packets), sum(threats) 
+            SELECT timestamp, sum(upload), sum(download), sum(threats) 
             FROM client_traffic 
             GROUP BY timestamp 
             ORDER BY timestamp DESC LIMIT 10
@@ -170,14 +178,14 @@ def get_global_stats():
         history = []
         for r in reversed(rows):
             t_str = time.strftime("%H:%M", time.localtime(r[0]))
-            history.append({"time": t_str, "clients": active, "threats": r[2]})
+            history.append({"time": t_str, "clients": active, "threats": r[3]})
 
         # 4. Client Usage (Top 5 by traffic)
         usage_rows = conn.cursor().execute("""
-            SELECT client_ip, sum(packets) as total 
+            SELECT client_ip, sum(upload), sum(download)
             FROM client_traffic 
             GROUP BY client_ip 
-            ORDER BY total DESC LIMIT 5
+            ORDER BY (sum(upload)+sum(download)) DESC LIMIT 5
         """).fetchall()
         
         client_usage = []
@@ -185,7 +193,7 @@ def get_global_stats():
             # Find name
             name_row = conn.cursor().execute("SELECT name FROM clients WHERE ip=?", (r[0],)).fetchone()
             name = name_row[0] if name_row else r[0]
-            client_usage.append({"name": name, "download": int(r[1] * 0.8), "upload": int(r[1] * 0.2)})
+            client_usage.append({"name": name, "upload": r[1], "download": r[2]})
 
         return {
             "activeEndpoints": active,

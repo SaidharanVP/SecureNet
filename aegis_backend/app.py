@@ -11,6 +11,9 @@ app.config['SECRET_KEY'] = 'aegis_secret_key'
 CORS(app)
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode='eventlet')
 
+# Track Connected SIDs
+SID_TO_IP = {}
+
 # Initialize and Seed Database (Remove seed_data() in production)
 database.init_db()
 # database.seed_data()  <-- Disabled to prevent auto-resetting/adding data
@@ -127,16 +130,29 @@ def add_policy():
     data = request.json
     scope = data.get('scope', 'GLOBAL')
     database.add_rule(data['target'], data['type'], scope)
-    # Global policy change affects everyone, maybe treated as identity change or stats?
-    # Let's emit 'client_identity' to ensure lists are refreshed if they show policies.
+    
+    # 1. Notify Frontend (Refresh List)
     socketio.emit('client_identity', {'id': 'global', 'action': 'policy_added'})
+    
+    # 2. Sync All Clients (If Global)
+    if scope == 'GLOBAL':
+        global_rules = database.get_rules(scope="GLOBAL")
+        socketio.emit('policy_sync', {'target': 'GLOBAL', 'rules': global_rules})
+        
     return jsonify({"msg": "Policy Created"}), 200
 
 @app.route('/api/policies/<int:id>', methods=['DELETE'])
 def delete_policy(id):
     """ Remove a rule. """
+    # Ideally check scope first, but assuming global for simplicity or sync all
     database.delete_rule(id)
+    
     socketio.emit('client_identity', {'id': 'global', 'action': 'policy_deleted'})
+    
+    # Sync Global (Inefficient but robust: Just push all globals again)
+    global_rules = database.get_rules(scope="GLOBAL")
+    socketio.emit('policy_sync', {'target': 'GLOBAL', 'rules': global_rules})
+    
     return jsonify({"msg": "Policy Deleted"}), 200
 
 # --- SOCKET EVENTS ---
@@ -145,6 +161,22 @@ def handle_connect():
     print(f"Client/Frontend connected: {request.sid}")
     # Optionally send initial state
     emit('client_identity', {'msg': 'Connected'})
+
+@socketio.on('disconnect')
+def handle_disconnect():
+    print(f"Client disconnected: {request.sid}")
+    
+    # 1. Identify Client
+    ip = SID_TO_IP.get(request.sid)
+    if ip:
+        print(f"[NETWORK] Client Offline: {ip}")
+        # 2. Update DB
+        database.update_client_status(ip, "offline")
+        # 3. Notify Frontend
+        socketio.emit('client_identity', {'id': ip, 'action': 'offline'})
+        
+        # Cleanup
+        del SID_TO_IP[request.sid]
 
 @socketio.on('register_client')
 def handle_register(data):
@@ -155,6 +187,9 @@ def handle_register(data):
     print(f"[REGISTER] Device: {data}")
     ip = data.get('ip')
     token = data.get('token')
+    
+    # Map SID to IP for disconnect handling
+    SID_TO_IP[request.sid] = ip
     
     # Check if blocked BEFORE upserting
     existing = database.get_client(ip)
@@ -180,6 +215,10 @@ def handle_register(data):
     if existing and existing['is_approved']:
         # verify token matches if we want strict security, but for now just restore session
         emit('client_status_change', {'target': ip, 'status': 'approved'})
+        
+        # Sync Policies Immediately
+        global_rules = database.get_rules(scope="GLOBAL")
+        emit('policy_sync', {'target': 'GLOBAL', 'rules': global_rules})
 
     # Notify Frontend that a new/existing device is here
     socketio.emit('client_identity', {'id': ip, 'action': 'registered'})
@@ -188,10 +227,15 @@ def handle_register(data):
 def handle_traffic(data):
     """
     Called by agsClient to report traffic stats.
-    Expected data: {'ip': '...', 'packets': 100, 'threats': 0}
+    Expected data: {'ip': '...', 'upload': 50, 'download': 50, 'threats': 0}
     """
-    # print(f"[TRAFFIC] {data}") # Verbose
-    database.log_traffic(data.get('ip'), data.get('packets', 0), data.get('threats', 0))
+    # Fallback for legacy clients sending 'packets'
+    total = data.get('packets', 0)
+    upload = data.get('upload', total)     # If no upload key, assume all is upload (or split 50/50?) No, upload safest default.
+    download = data.get('download', 0)
+    threats = data.get('threats', 0)
+    
+    database.log_traffic(data.get('ip'), upload, download, threats)
     # Notify Frontend to update charts
     emit('client_stats_update', {'id': data.get('ip')}, broadcast=True)
 
@@ -216,26 +260,8 @@ def handle_threat_alert(data):
     # 3. Notify Dashboard (Optional, maybe via client_stats_update or special alert)
     emit('client_identity', {'id': 'global', 'action': 'swarm_activated', 'details': f"Blocked {target}"}, broadcast=True)
 
-# --- BACKGROUND SIMULATOR (Optional: Keeps graphs moving for demo) ---
-def background_traffic_generator():
-    """ Simulates traffic so your UI isn't empty during testing """
-    while True:
-        # Update random client stats
-        clients = database.get_all_clients()
-        for c in clients:
-            if c['status'] == 'online':
-                pkts = random.randint(10, 200)
-                threats = 1 if random.random() > 0.9 else 0
-                database.log_traffic(c['ip'], pkts, threats)
-        
-        # Notify frontend to refresh stats
-        socketio.emit('client_stats_update', {'id': 'system', 'status': 'tick'})
-        time.sleep(10) # Run every 10 seconds
-
 if __name__ == '__main__':
-    # Start background simulator
-    t = threading.Thread(target=background_traffic_generator, daemon=True)
-    t.start()
+    # REMOVED: Background simulator to ensure REAL stats only
     
     # CHANGED PORT FROM 5001 TO 3000
     print("🚀 Aegis Backend running on http://localhost:3000")

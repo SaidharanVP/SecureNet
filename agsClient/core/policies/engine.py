@@ -80,7 +80,7 @@ class PolicyEngine:
 
     def enforce_rule(self, target, port, proto, rule_type="BLOCK", source="USER"):
         self.map.add(target, port, proto, rule_type, source)
-        self.store.add_rule(target, port, proto, rule_type, source)
+        return self.store.add_rule(target, port, proto, rule_type, source)
 
     def remove_rule(self, target, port, proto):
         self.map.remove(target, port, proto)
@@ -102,3 +102,60 @@ class PolicyEngine:
         # 2. Update Hosts File
         all_domains = [d[0] for d in self.store.fetch_domains()]
         self._rewrite_hosts(all_domains)
+
+    def merge_global_rules(self, rules):
+        """
+        Syncs rules with Admin Server (Add & Remove).
+        rules: [{'target': '...', 'type': 'IP'|'DOMAIN', ...}, ...]
+        """
+        # 1. Parse Incoming
+        incoming_ips = set()
+        incoming_domains = set()
+        
+        for r in rules:
+            if r.get('type') == 'IP': incoming_ips.add(r.get('target'))
+            elif r.get('type') == 'DOMAIN': incoming_domains.add(r.get('target'))
+            
+        # 2. Add New Rules
+        domains_modified = False
+        
+        # IPS
+        for target in incoming_ips:
+            if self.enforce_rule(target, "ANY", "ANY", "BLOCK", "GLOBAL_ADMIN"):
+                self.store.log_event("SYSTEM", target, "ANY", "ANY", "POLICY SYNC (ADMIN)")
+
+        # DOMAINS
+        for target in incoming_domains:
+            if self.store.add_domain(target, "GLOBAL_ADMIN"):
+                domains_modified = True
+                self.store.log_event("SYSTEM", target, "DNS", "N/A", "POLICY SYNC (ADMIN)")
+
+        # 3. Remove Stale Rules (Deletions on Server)
+        # Fetch all rules and check source
+        try:
+            # IPs
+            current_rules = self.store.fetch_all_rules()
+            for r in current_rules:
+                # r: (target, port, proto, action, source)
+                target, port, proto, action, source = r
+                if "GLOBAL_ADMIN" in source and target not in incoming_ips:
+                    self.remove_rule(target, port, proto)
+                    self.store.log_event("SYSTEM", target, "ANY", "ANY", "POLICY REMOVED (SYNC)")
+            
+            # Domains
+            current_domains = self.store.fetch_domains()
+            for d in current_domains:
+                # d: (domain, source)
+                domain, source = d
+                if "GLOBAL_ADMIN" in source and domain not in incoming_domains:
+                    self.store.remove_domain(domain)
+                    domains_modified = True
+                    self.store.log_event("SYSTEM", domain, "DNS", "N/A", "POLICY REMOVED (SYNC)")
+                    
+        except Exception as e:
+            print(f"[SYNC ERROR] Failed to clean stale rules: {e}")
+
+        # Batch update hosts file if any new domains were added
+        if domains_modified:
+            all_domains = [d[0] for d in self.store.fetch_domains()]
+            self._rewrite_hosts(all_domains)

@@ -3,6 +3,10 @@ import platform
 import socketio
 import time
 import threading
+import sys
+
+# Force unbuffered output for Windows consoles
+sys.stdout.reconfigure(line_buffering=True)
 
 class AdminClient:
     def __init__(self):
@@ -29,14 +33,14 @@ class AdminClient:
         # --- REGISTER EVENT HANDLERS ---
         @self.sio.event
         def connect():
-            print("[NETWORK] Connected to Admin Server!")
+            print("[NETWORK] Connected to Admin Server!", flush=True)
             self.connected = True
             # Register immediately upon connection
             self.register()
 
         @self.sio.event
         def disconnect():
-            print("[NETWORK] Disconnected from Server.")
+            print("[NETWORK] Disconnected from Server.", flush=True)
             self.connected = False
             if self.on_status_change:
                 self.on_status_change("Disconnected")
@@ -48,7 +52,7 @@ class AdminClient:
             Received Global Rules from Server.
             data: {'target': 'GLOBAL', 'rules': [...]}
             """
-            print(f"[NETWORK] Received Policy Update: {len(data.get('rules', []))} rules")
+            print(f"[NETWORK] Received Policy Update: {len(data.get('rules', []))} rules", flush=True)
             if self.on_policy_update:
                 self.on_policy_update(data.get('rules', []))
 
@@ -64,17 +68,17 @@ class AdminClient:
             status = data.get('status')
             token = data.get('token')
             
-            print(f"[NETWORK] Client Status Changed: {status}")
+            print(f"[NETWORK] Client Status Changed: {status}", flush=True)
             
             if status == 'disapproved':
-                print("[NETWORK] DISAPPROVE received. Disconnecting...")
+                print("[NETWORK] DISAPPROVE received. Disconnecting...", flush=True)
                 # self._delete_token() # Optional: Keep token to prove identity? Or delete to reset?
                 # User said "get block token". Maybe we keep it. 
                 # But if we want to ensure "cannot access", server blocks IP.
                 self.sio.disconnect()
                 if self.on_status_change: self.on_status_change("Blocked/Disapproved")
             elif status == 'approved':
-                print("[NETWORK] APPROVE received.")
+                print("[NETWORK] APPROVE received.", flush=True)
                 if token:
                     self._save_token(token)
                 if self.on_status_change: self.on_status_change("Connected (Approved)")
@@ -83,7 +87,7 @@ class AdminClient:
         def client_identity(data):
             # Check for Isolation/Deletion
             if data.get('id') == self.client_info['ip'] and data.get('action') == 'deleted':
-                print("[NETWORK] ISOLATE received. Revoking token...")
+                print("[NETWORK] ISOLATE received. Revoking token...", flush=True)
                 self._delete_token()
                 self.running = False # Stop persistent connection loop
                 self.sio.disconnect()
@@ -180,18 +184,19 @@ class AdminClient:
         except:
             pass
 
-    def send_stats(self, packets, threats):
+    def send_stats(self, upload, download, threats):
         """ Sends traffic stats packet to server. """
         try:
             if self.connected:
                 payload = {
                     "ip": self.client_info["ip"],
-                    "packets": packets,
+                    "upload": upload,
+                    "download": download,
                     "threats": threats
                 }
                 self.sio.emit('report_traffic', payload)
         except Exception as e:
-            print(f"[NETWORK] Send Stats Failed: {e}")
+            print(f"[NETWORK] Send Stats Failed: {e}", flush=True)
 
     def report_threat(self, target_ip, score):
         """ Reports a detected threat for Swarm Immunity. """

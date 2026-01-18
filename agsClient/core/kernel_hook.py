@@ -16,6 +16,7 @@ class KernelHook(QThread):
     stats_signal = pyqtSignal(int, int)
     ai_signal = pyqtSignal(list)
     suspect_signal = pyqtSignal(str, str, float)
+    policy_signal = pyqtSignal() # Notify UI of policy changes
 
     def __init__(self):
         super().__init__()
@@ -35,13 +36,16 @@ class KernelHook(QThread):
         self.admin.configure(server_ip, server_port, client_name)
         # Link Callback
         self.admin.on_policy_update = self.update_global_policies
-        self.admin.start() # Start connection loop
+        # self.admin.start() # REMOVED: Managed by UI now
         
         self.is_running = True 
         self.active_popups = set()
         
+        self.active_popups = set()
+        
         # Batch stats to avoid flooding socket
-        self.batch_packets = 0
+        self.batch_upload = 0
+        self.batch_download = 0
         self.batch_threats = 0
         self.last_sync = time.time()
 
@@ -55,7 +59,8 @@ class KernelHook(QThread):
         total, blocked = 0, 0
 
         try:
-            with pydivert.WinDivert("outbound and ip", priority=100) as w:
+            # Capture BOTH Inbound and Outbound
+            with pydivert.WinDivert("ip", priority=100) as w:
                 for packet in w:
 
                     if not self.is_running:
@@ -65,12 +70,16 @@ class KernelHook(QThread):
                     try:
                         total += 1
 
+                        is_outbound = packet.is_outbound
+                        direction_str = "OUT" if is_outbound else "IN"
+                        
                         src = packet.src_addr
                         dst = packet.dst_addr
+                        remote_ip = dst if is_outbound else src
 
                         src_port = packet.src_port if packet.src_port else 0
                         dst_port = packet.dst_port if packet.dst_port else 0
-                        port_str = str(dst_port)
+                        port_str = str(dst_port) if is_outbound else str(src_port)
 
                         if packet.tcp:
                             l4_proto = "TCP"
@@ -81,18 +90,25 @@ class KernelHook(QThread):
                         else:
                             l4_proto = "OTHER"
 
-                        display_proto = get_service_name(l4_proto, dst_port)
+                        display_proto = get_service_name(l4_proto, int(port_str))
 
                         pid = getattr(packet, "process_id", None)
-                        app = self.mapper.get_app(src_port, pid)
+                        app = self.mapper.get_app(src_port if is_outbound else dst_port, pid)
 
                         ts = datetime.datetime.now().strftime("%H:%M:%S")
-                        base_payload = [ts, "OUT", src, dst, app, display_proto, port_str]
+                        base_payload = [ts, direction_str, src, dst, app, display_proto, port_str]
 
                         # --------------------------------------------------
                         # 1. POLICY CHECK
                         # --------------------------------------------------
-                        if self.policy.check_packet(dst, dst_port, l4_proto, app):
+                        # Check against Remote IP
+                        # For Port Check: If OUT, check dst_port. If IN, check src_port? 
+                        # Or usually firewall blocks local port?
+                        # Existing check_packet uses (remote_ip, remote_port, ...)
+                        check_port = dst_port if is_outbound else src_port
+                        check_ip = remote_ip
+                        
+                        if self.policy.check_packet(check_ip, check_port, l4_proto, app):
                             blocked += 1
                             self.batch_threats += 1 # Count as threat
                             self.packet_signal.emit(base_payload + ["BLOCK"])
@@ -105,8 +121,8 @@ class KernelHook(QThread):
                         threat_score = 0.0
 
                         if l4_proto in ["TCP", "UDP"]:
-                            self.extractor.update(dst, packet)
-                            features_dict = self.extractor.extract(dst, packet)
+                            self.extractor.update(remote_ip, packet)
+                            features_dict = self.extractor.extract(remote_ip, packet)
 
                             # 🔒 FIX 1: minimum packets before ML decides
                             if features_dict and features_dict.get("Total Fwd Packets", 0) >= 5:
@@ -119,40 +135,37 @@ class KernelHook(QThread):
                         # --------------------------------------------------
                         # 3. AI DECISION
                         # --------------------------------------------------
-                        # --------------------------------------------------
-                        # 3. AI DECISION
-                        # --------------------------------------------------
                         if threat_score > 85:
                             self.policy.enforce_rule(
-                                dst, "ANY", "ANY", "BLOCK", "ML_ULTRA"
+                                remote_ip, "ANY", "ANY", "BLOCK", "ML_ULTRA"
                             )
                             blocked += 1
                             self.batch_threats += 1
                             
                             # --- SWARM IMMUNITY TRIGGER ---
                             # Notify Admin Server to block this IP globally
-                            self.admin.report_threat(dst, threat_score)
+                            self.admin.report_threat(remote_ip, threat_score)
 
                             self.ai_signal.emit([
-                                ts, dst, app, f"{threat_score:.1f}%", "BLOCKED (AUTO)"
+                                ts, remote_ip, app, f"{threat_score:.1f}%", "BLOCKED (AUTO)"
                             ])
                             self.packet_signal.emit(base_payload + ["AI BLOCK"])
                             self.stats_signal.emit(total, blocked)
                             continue
 
                         elif threat_score >= 65:
-                            if dst not in self.active_popups:
-                                self.active_popups.add(dst)
-                                self.suspect_signal.emit(dst, app, threat_score)
+                            if remote_ip not in self.active_popups:
+                                self.active_popups.add(remote_ip)
+                                self.suspect_signal.emit(remote_ip, app, threat_score)
                                 self.ai_signal.emit([
-                                    ts, dst, app,
+                                    ts, remote_ip, app,
                                     f"{threat_score:.1f}%", "SUSPICIOUS (PENDING)"
                                 ])
 
                         else:
                             if total % 100 == 0:
                                 self.ai_signal.emit([
-                                    ts, dst, app,
+                                    ts, remote_ip, app,
                                     f"{threat_score:.1f}%", "SAFE"
                                 ])
 
@@ -164,12 +177,16 @@ class KernelHook(QThread):
                         self.stats_signal.emit(total, blocked)
                         
                         # Accumulate Stats for Admin
-                        self.batch_packets += 1
+                        if is_outbound:
+                            self.batch_upload += 1
+                        else:
+                            self.batch_download += 1
                         
                         # Sync with Admin Server every 5 seconds
                         if time.time() - self.last_sync > 5:
-                            self.admin.send_stats(self.batch_packets, self.batch_threats)
-                            self.batch_packets = 0
+                            self.admin.send_stats(self.batch_upload, self.batch_download, self.batch_threats)
+                            self.batch_upload = 0
+                            self.batch_download = 0
                             self.batch_threats = 0
                             self.last_sync = time.time()
 
@@ -192,3 +209,4 @@ class KernelHook(QThread):
         """
         print(f"[KERNEL] Merging {len(rules)} Global Rules...")
         self.policy.merge_global_rules(rules)
+        self.policy_signal.emit()

@@ -92,7 +92,9 @@ class MainWindow(QMainWindow):
         self.live_paused = False
         
         # --- NEW: Init Network Client ---
-        self.admin_client = AdminClient()
+        # USE SHARED INSTANCE FROM KERNEL
+        self.admin_client = self.engine.admin
+        
         # Bridge the callback to the Qt Signal
         self.admin_client.on_status_change = self._handle_status_change
         self.status_signal.connect(self.update_connection_status)
@@ -151,6 +153,7 @@ class MainWindow(QMainWindow):
         
         self.engine.ai_signal.connect(self.dispatch_ai)
         self.engine.suspect_signal.connect(self.show_threat_popup)
+        self.engine.policy_signal.connect(self.refresh_policy_ui) # Connect Policy Signal
 
     def switch_page(self, idx, btn):
         self.pages.setCurrentIndex(idx)
@@ -400,24 +403,14 @@ class MainWindow(QMainWindow):
         # 2. Configure Client
         self.admin_client.configure(ip, port, name)
         
-        # 3. Test Connection
+        # 3. Connect (Async)
         self.lbl_status.setText("STATUS: CONNECTING...")
         self.lbl_status.setStyleSheet("color: #facc15; font-weight: bold;")
         self.btn_connect.setEnabled(False)
-        self.repaint() # Force UI update
+        self.repaint() 
 
-        success, msg = self.admin_client.test_connection()
-        
-        if success:
-            self.lbl_status.setText(f"STATUS: WAITING FOR APPROVAL...")
-            self.lbl_status.setStyleSheet(f"color: #facc15; font-weight: bold; font-size: 14px;") # Yellow
-            # Start the persistent background connection loop (to listen for approval)
-            self.admin_client.start()
-        else:
-            self.lbl_status.setText(f"STATUS: FAILED ({msg})")
-            self.lbl_status.setStyleSheet(f"color: {THEME['danger']}; font-weight: bold; font-size: 14px;")
-        
-        self.btn_connect.setEnabled(True)
+        # Start the background loop - it will update status via signal
+        self.admin_client.start()
 
     # --- HELPERS ---
     def _tbl(self, h):
@@ -470,6 +463,14 @@ class MainWindow(QMainWindow):
     def del_rule(self):
         r = self.pol_t.currentRow()
         if r >= 0:
+            # 1. Check Source (Protection)
+            try:
+                source = self.pol_t.item(r, 4).text()
+                if "GLOBAL" in source or "ADMIN" in source:
+                    QMessageBox.warning(self, "Access Denied", "This rule is enforced by the Admin Server and cannot be removed locally.")
+                    return
+            except: pass
+
             target = self.pol_t.item(r, 0).text()
             port = self.pol_t.item(r, 1).text()
             proto = self.pol_t.item(r, 2).text()
@@ -578,6 +579,29 @@ class MainWindow(QMainWindow):
         if "Blocked" in status_msg or "Failed" in status_msg or "Disconnected" in status_msg:
              self.btn_connect.setEnabled(True)
              self.btn_connect.setText("CONNECT TO ADMIN")
+
+    @pyqtSlot()
+    def refresh_policy_ui(self):
+        """ Reloads Policy and Audit tables from DB """
+        # 1. Refresh Policy Table
+        self.pol_t.setRowCount(0)
+        try:
+            # IPs
+            for r in self.engine.policy.store.fetch_all_rules(): 
+                self._add_row(self.pol_t, list(r))
+            # Domains
+            for d in self.engine.policy.store.fetch_domains():
+                self._add_row(self.pol_t, [d[0], "N/A", "DOMAIN", "BLOCK", d[1]])
+        except: pass
+        
+        # 2. Refresh Audit Table
+        self.audit_t.setRowCount(0)
+        try:
+            for log in reversed(self.engine.policy.store.fetch_logs(50)):
+                # Reuse existing audit UI logic
+                action_str = f"{log[5]} ({log[1]})"
+                self.audit_log_ui(log[0], log[2], log[3], log[4], action_str, save=False)
+        except: pass
 
     def _handle_status_change(self, msg):
         """ Runs in background thread, emits info to main thread """

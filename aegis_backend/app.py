@@ -1,10 +1,11 @@
 from flask import Flask, jsonify, request
-from flask_socketio import SocketIO, emit
+from flask_socketio import SocketIO, emit, join_room, leave_room
 from flask_cors import CORS
 import database
 import threading
 import time
 import random
+import uuid
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'aegis_secret_key'
@@ -105,10 +106,13 @@ def add_client_rule(ip):
     """ Add a new blocking rule for a specific client. """
     data = request.json
     database.add_rule(data['target'], data['type'], scope=ip)
-    # Notify that a client's specific rule config changed. 
-    # Frontend listens to 'client_identity' to reload client list/details might be enough? 
-    # Or 'client_stats_update' to force refresh. Let's use 'client_identity' for structural changes.
+    
     socketio.emit('client_identity', {'id': ip, 'action': 'rule_added'})
+
+    # Sync this Specific Client
+    client_rules = database.get_rules(scope=ip)
+    socketio.emit('policy_sync', {'target': 'GLOBAL', 'rules': client_rules}, to=ip)
+    
     return jsonify({"msg": "Rule Created"}), 201
 
 @app.route('/api/clients/<path:ip>/rules/<int:ruleId>', methods=['DELETE'])
@@ -116,6 +120,11 @@ def delete_client_rule(ip, ruleId):
     """ Remove a client-specific rule. """
     database.delete_rule(ruleId)
     socketio.emit('client_identity', {'id': ip, 'action': 'rule_deleted'})
+
+    # Sync this Specific Client
+    client_rules = database.get_rules(scope=ip)
+    socketio.emit('policy_sync', {'target': 'GLOBAL', 'rules': client_rules}, to=ip)
+    
     return jsonify({"msg": "Rule Deleted"}), 200
 
 # --- 3. GLOBAL POLICY ENGINE ---
@@ -134,10 +143,14 @@ def add_policy():
     # 1. Notify Frontend (Refresh List)
     socketio.emit('client_identity', {'id': 'global', 'action': 'policy_added'})
     
-    # 2. Sync All Clients (If Global)
+    # 2. Sync
     if scope == 'GLOBAL':
         global_rules = database.get_rules(scope="GLOBAL")
         socketio.emit('policy_sync', {'target': 'GLOBAL', 'rules': global_rules})
+    else:
+        # Client Scoped
+        client_rules = database.get_rules(scope=scope)
+        socketio.emit('policy_sync', {'target': 'GLOBAL', 'rules': client_rules}, to=scope)
         
     return jsonify({"msg": "Policy Created"}), 200
 
@@ -175,6 +188,8 @@ def handle_disconnect():
         # 3. Notify Frontend
         socketio.emit('client_identity', {'id': ip, 'action': 'offline'})
         
+        leave_room(ip)
+        
         # Cleanup
         del SID_TO_IP[request.sid]
 
@@ -190,6 +205,7 @@ def handle_register(data):
     
     # Map SID to IP for disconnect handling
     SID_TO_IP[request.sid] = ip
+    join_room(ip)
     
     # Check if blocked BEFORE upserting
     existing = database.get_client(ip)
@@ -216,9 +232,9 @@ def handle_register(data):
         # verify token matches if we want strict security, but for now just restore session
         emit('client_status_change', {'target': ip, 'status': 'approved'})
         
-        # Sync Policies Immediately
-        global_rules = database.get_rules(scope="GLOBAL")
-        emit('policy_sync', {'target': 'GLOBAL', 'rules': global_rules})
+        # Sync Policies Immediately (Global + Specific)
+        client_rules = database.get_rules(scope=ip)
+        emit('policy_sync', {'target': 'GLOBAL', 'rules': client_rules})
 
     # Notify Frontend that a new/existing device is here
     socketio.emit('client_identity', {'id': ip, 'action': 'registered'})

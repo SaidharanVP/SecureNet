@@ -11,6 +11,7 @@ import { fetchClientRules, addClientRule, deleteClientRule, isolateClient, appro
 const ClientDetails = ({ client, onClose, historyData, onClientUpdate }) => {
     const [rules, setRules] = useState([]);
     const [newRuleTarget, setNewRuleTarget] = useState('');
+    const [newRuleType, setNewRuleType] = useState('DOMAIN');
 
     useEffect(() => {
         if (client) {
@@ -37,7 +38,7 @@ const ClientDetails = ({ client, onClose, historyData, onClientUpdate }) => {
         e.preventDefault();
         if (!newRuleTarget.trim()) return;
 
-        const newRule = { target: newRuleTarget, type: 'DOMAIN' };
+        const newRule = { target: newRuleTarget, type: newRuleType };
         try {
             // Optimistic
             const tempId = Date.now();
@@ -112,28 +113,62 @@ const ClientDetails = ({ client, onClose, historyData, onClientUpdate }) => {
                     <h4 style={{ marginBottom: '1rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>CLIENT RULES</h4>
 
                     <form onSubmit={handleAddRule} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
+                        <select
+                            value={newRuleType}
+                            onChange={(e) => setNewRuleType(e.target.value)}
+                            style={{
+                                padding: '0.5rem',
+                                backgroundColor: 'var(--bg-primary)',
+                                border: '1px solid var(--border-color)',
+                                borderRadius: '0.375rem',
+                                color: 'var(--text-primary)',
+                                fontSize: '0.875rem',
+                                outline: 'none',
+                                cursor: 'pointer',
+                                height: '38px' // Consistent height
+                            }}
+                        >
+                            <option value="DOMAIN">Domain</option>
+                            <option value="IP">IP Address</option>
+                        </select>
                         <input
                             type="text"
                             value={newRuleTarget}
                             onChange={(e) => setNewRuleTarget(e.target.value)}
-                            placeholder="Block Domain for this client..."
+                            placeholder={newRuleType === 'DOMAIN' ? "example.com" : "192.168.1.5"}
                             style={{
                                 flex: 1,
+                                minWidth: 0,
                                 padding: '0.5rem',
                                 backgroundColor: 'var(--bg-primary)',
                                 border: '1px solid var(--border-color)',
-                                borderRadius: '0.25rem',
+                                borderRadius: '0.375rem',
                                 color: 'var(--text-primary)',
                                 fontSize: '0.875rem',
-                                outline: 'none'
+                                outline: 'none',
+                                height: '38px'
                             }}
                         />
                         <button
                             type="submit"
-                            className="btn btn-primary"
-                            style={{ padding: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                            style={{
+                                padding: '0 1rem',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                backgroundColor: 'var(--accent-blue)',
+                                color: 'white',
+                                border: 'none',
+                                borderRadius: '0.375rem',
+                                cursor: 'pointer',
+                                height: '38px',
+                                transition: 'opacity 0.2s'
+                            }}
+                            onMouseOver={(e) => e.currentTarget.style.opacity = '0.9'}
+                            onMouseOut={(e) => e.currentTarget.style.opacity = '1'}
+                            title="Add Rule"
                         >
-                            <Plus size={16} />
+                            <Plus size={18} />
                         </button>
                     </form>
 
@@ -161,8 +196,6 @@ const ClientDetails = ({ client, onClose, historyData, onClientUpdate }) => {
                     </div>
                 </div>
 
-
-                // ... (existing code)
 
                 <div>
                     <h4 style={{ marginBottom: '1rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>ACTIONS</h4>

@@ -546,13 +546,18 @@ class MainWindow(QMainWindow):
         direction = str(d[1]); status = str(d[-1])
         for i, v in enumerate(d):
             it = QTableWidgetItem(str(v)); it.setBackground(QBrush(bg)); it.setForeground(QBrush(fg))
-            if i == 1:
-                if "OUT" in direction: it.setForeground(QBrush(QColor("#facc15")))
-                elif "IN" in direction: it.setForeground(QBrush(QColor("#38bdf8")))
+            
+            # 1. Row-wide Status Color
             if "BLOCK" in status: it.setForeground(QBrush(QColor(THEME['danger'])))
             elif "SAFE" in status: it.setForeground(QBrush(QColor(THEME['success'])))
             elif "SUSPICIOUS" in status: it.setForeground(QBrush(QColor("#facc15")))
             elif "ALLOW" in status: it.setForeground(QBrush(QColor(THEME['success'])))
+
+            # 2. Direction Column Override (Distinct Colors)
+            if i == 1:
+                if "OUT" in direction: it.setForeground(QBrush(QColor("#f59e0b"))) # Orange
+                elif "IN" in direction: it.setForeground(QBrush(QColor("#06b6d4"))) # Cyan
+            
             t.setItem(0, i, it)
         if t.rowCount()>150: t.removeRow(150)
 

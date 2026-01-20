@@ -54,7 +54,7 @@ if __name__ == "__main__":
     # 2. Clear Screen & Show Banner
     os.system('cls' if os.name == 'nt' else 'clear')
     print("="*50)
-    print("   🛡️  SENTINEL AI FIREWALL v10.0")
+    print("   🛡️  AEGIS CORE FIREWALL v1.0")
     print("   [ Cyber-Defense & Traffic Analysis System ]")
     print("="*50)
     print("\n Select Operation Mode:")

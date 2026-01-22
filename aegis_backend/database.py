@@ -18,9 +18,10 @@ def init_db():
                       access_token TEXT)""")
 
         # 2. Rules Table (Supports GLOBAL or Client IP scope)
+        # Note: Added 'remarks' column for Swarm Immunity attribution
         c.execute("""CREATE TABLE IF NOT EXISTS rules 
                      (id INTEGER PRIMARY KEY AUTOINCREMENT, 
-                      target TEXT, rule_type TEXT, scope TEXT, date_added TEXT)""")
+                      target TEXT, rule_type TEXT, scope TEXT, date_added TEXT, remarks TEXT)""")
 
         # 3. Client Traffic History (For detailed graphs)
         c.execute("DROP TABLE IF EXISTS client_traffic") # Reset for schema change
@@ -103,11 +104,20 @@ def delete_client(ip):
     return True
 
 # --- RULES (POLICIES) ---
-def add_rule(target, r_type, scope="GLOBAL"):
+def add_rule(target, r_type, scope="GLOBAL", remarks="Manual"):
     date = time.strftime("%Y-%m-%d")
     with sqlite3.connect(DB_PATH) as conn:
-        conn.cursor().execute("INSERT INTO rules (target, rule_type, scope, date_added) VALUES (?, ?, ?, ?)", 
-                              (target, r_type, scope, date))
+        try:
+            conn.cursor().execute("INSERT INTO rules (target, rule_type, scope, date_added, remarks) VALUES (?, ?, ?, ?, ?)", 
+                                  (target, r_type, scope, date, remarks))
+        except sqlite3.OperationalError:
+            # Migration hack: if column missing, alter table (simple fix for dev)
+            try:
+                conn.cursor().execute("ALTER TABLE rules ADD COLUMN remarks TEXT DEFAULT 'Manual'")
+                conn.cursor().execute("INSERT INTO rules (target, rule_type, scope, date_added, remarks) VALUES (?, ?, ?, ?, ?)", 
+                                      (target, r_type, scope, date, remarks))
+            except:
+                pass # Already exists or multiple threads
         conn.commit()
     return True
 

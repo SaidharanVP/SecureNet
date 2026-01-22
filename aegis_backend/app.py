@@ -138,7 +138,7 @@ def add_policy():
     """ Add a new blocking rule (Global or Client-scoped). """
     data = request.json
     scope = data.get('scope', 'GLOBAL')
-    database.add_rule(data['target'], data['type'], scope)
+    database.add_rule(data['target'], data['type'], scope, remarks="Admin Manual")
     
     # 1. Notify Frontend (Refresh List)
     socketio.emit('client_identity', {'id': 'global', 'action': 'policy_added'})
@@ -267,7 +267,7 @@ def handle_threat_alert(data):
     # 1. Create GLOBAL Rule
     target = data.get('target_ip')
     # Prevent duplicate rules if possible (database.add_rule implementation is simple insert, might need check, but it's fine for now)
-    database.add_rule(target, "IP", "GLOBAL")
+    database.add_rule(target, "IP", "GLOBAL", remarks="ML (Swarm)")
     
     # 2. Push Update to ALL Clients (Swarm Defense)
     global_rules = database.get_rules(scope="GLOBAL")

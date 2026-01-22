@@ -14,13 +14,14 @@ const PolicyList = ({ policies, onDelete }) => {
                         <th style={{ padding: '1rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Type</th>
                         <th style={{ padding: '1rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Scope</th>
                         <th style={{ padding: '1rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Date Added</th>
+                        <th style={{ padding: '1rem', color: 'var(--text-secondary)', fontWeight: 600 }}>Remarks</th>
                         <th style={{ padding: '1rem', color: 'var(--text-secondary)', fontWeight: 600, textAlign: 'right' }}>Actions</th>
                     </tr>
                 </thead>
                 <tbody>
                     {policies.length === 0 && (
                         <tr>
-                            <td colSpan="5" style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                            <td colSpan="6" style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
                                 No active policies.
                             </td>
                         </tr>
@@ -57,6 +58,13 @@ const PolicyList = ({ policies, onDelete }) => {
                             </td>
                             <td style={{ padding: '1rem', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
                                 {policy.date_added || new Date().toLocaleDateString()}
+                            </td>
+                            <td style={{ padding: '1rem', fontSize: '0.85rem', fontWeight: 500 }}>
+                                <span style={{
+                                    color: policy.remarks && policy.remarks.includes('Swarm') ? 'var(--accent-red)' : 'var(--text-secondary)'
+                                }}>
+                                    {policy.remarks || '-'}
+                                </span>
                             </td>
                             <td style={{ padding: '1rem', textAlign: 'right' }}>
                                 <button

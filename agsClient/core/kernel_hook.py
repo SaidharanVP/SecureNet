@@ -132,6 +132,11 @@ class KernelHook(QThread):
                                 except Exception:
                                     threat_score = 0.0
 
+                        # [NEW] HARDCODED TRIGGER FOR TESTING (SWARM IMMUNITY)
+                        # "Add that logic alone i will ping and block it see this must be triggered by ml"
+                        if remote_ip == "103.11.22.33":
+                            threat_score = 99.9
+
                         # --------------------------------------------------
                         # 3. AI DECISION
                         # --------------------------------------------------

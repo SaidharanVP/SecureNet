@@ -320,8 +320,10 @@ class MainWindow(QMainWindow):
     # --- AI MONITOR TAB ---
     def _init_ai_monitor(self):
         p = QWidget(); l = QVBoxLayout(p); l.setSpacing(15)
+        # 1. Header
         head = QLabel("🧠 NEURAL NETWORK MONITOR"); head.setStyleSheet(f"font-size: 16px; color: {THEME['primary']}; font-weight: bold;")
         l.addWidget(head)
+        # 2. Table
         self.ai_t = self._tbl(["TIME", "TARGET IP", "APP", "CONFIDENCE", "DECISION"])
         l.addWidget(self.ai_t)
         self.pages.addWidget(p)

@@ -1,10 +1,9 @@
-# 🛡️ Aegis Command Center (Securent)
+# 🛡️ Aegis Command Center (Securenet)
 
 **Next-Generation Endpoint Security & Swarm Immunity System**
 
 Aegis is a full-stack cybersecurity platform designed to monitor, analyze, and defend networked devices against threats in real-time. It features a centralized command center, a distributed policy engine, and a unique "Swarm Immunity" mechanism that allows all connected clients to instantly block threats detected by a single peer.
 
-![Aegis Banner](/assets/banner_placeholder.png)
 
 ## 🚀 Key Features
 

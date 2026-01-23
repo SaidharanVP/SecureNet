@@ -17,7 +17,24 @@ Aegis is a full-stack cybersecurity platform designed to monitor, analyze, and d
 
 ---
 
-## 🏗️ System Architecture
+## 🧠 Technical Deep Dive
+
+### **Network Layer Operation**
+Aegis operates primarily at **Layer 3 (Network)** and **Layer 4 (Transport)** of the OSI Model.
+*   **Layer 3**: Intercepts raw IP packets (IPv4/IPv6).
+*   **Layer 4**: Parses TCP/UDP headers to extract Ports, Flags (SYN/ACK/FIN), and Flow information.
+*   **Layer 7 (Inference)**: While it doesn't decrypt SSL/TLS, the ML Engine infers Layer 7 Application behavior (e.g., "This looks like a DDoS attack" or "This is video streaming") based on packet timing, size distribution, and inter-arrival rates.
+
+### **Operation Mode & Driver Architecture**
+The system creates a **hybrid User/Kernel mode architecture**:
+1.  **Kernel Level (`WinDivert.sys`)**: The WinDivert driver installs a hook into the Windows Network Stack. It intercepts packets *before* they reach the OS firewall or the application.
+2.  **User Level (`agsClient`)**: The Python application runs in User Mode. It polls the driver for captured packets.
+3.  **Decision Loop**:
+    *   **Packet Arrives** -> **Kernel Hook** -> **Copy to User Space**.
+    *   **Python Engine** checks Policy & ML Model.
+    *   **Verdict**: If Safe -> **Re-inject** into stack (Latency impact < 1ms). If Threat -> **Drop** (Packet never reaches destination).
+
+This "Man-in-the-Middle" Design allows Aegis to have **absolute control** over the network flow without requiring complex kernel programming.
 
 The project consists of three main components:
 
@@ -105,5 +122,27 @@ securent/
     └── ml/             # Machine Learning Models
 ```
 
-## 📜 License
+## � Technology Stack
+
+### **Frontend (Command Center)**
+*   **[React 18](https://react.dev/)**: Component-based UI library.
+*   **[Vite](https://vitejs.dev/)**: Next-generation frontend build tool for fast HMR.
+*   **[Socket.IO Client](https://socket.io/)**: For real-time, bi-directional event communication.
+*   **[Recharts](https://recharts.org/)**: Composable charting library for React (Traffc/Stats).
+*   **[Lucide React](https://lucide.dev/)**: Beautiful & consistent icon set.
+*   **[Axios](https://axios-http.com/)**: Promise-based HTTP client.
+
+### **Backend (Orchestrator)**
+*   **[Python 3.10+](https://www.python.org/)**: Core language.
+*   **[Flask](https://flask.palletsprojects.com/)**: Lightweight WSGI web application framework.
+*   **[Flask-SocketIO](https://flask-socketio.readthedocs.io/)**: Socket.IO integration for Flask.
+*   **[SQLite](https://www.sqlite.org/)**: Serverless, zero-configuration SQL database engine.
+
+### **Security Client (Aegis Agent)**
+*   **[PyQt6](https://pypi.org/project/PyQt6/)**: Python bindings for Qt application framework (GUI).
+*   **[PyDivert](https://pypi.org/project/pydivert/)**: Python binding for **WinDivert** (Windows Packet Divert), allowing user-mode packet capture and modification.
+*   **[Scikit-learn](https://scikit-learn.org/)**: Machine learning library for flow feature analysis.
+*   **[Pandas](https://pandas.pydata.org/)**: Data structures for efficient packet log manipulation.
+
+## �📜 License
 MIT License - Open for Education and Research.

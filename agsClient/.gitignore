@@ -1,0 +1,4 @@
+firewall_data.db
+firewall_policies.db
+WinDivert.dll
+WinDivert64.sys
